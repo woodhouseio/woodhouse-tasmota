@@ -177,6 +177,15 @@ func main() {
 				Usage: "ID used by this bridge",
 				Value: "tasmota",
 			},
+			&cli.StringSliceFlag{
+				Name:  "scan-cidr",
+				Usage: "extra IPv4 range to sweep for devices, e.g. 192.0.2.0/24 (repeatable; /22 or smaller)",
+			},
+			&cli.DurationFlag{
+				Name:  "scan-interval",
+				Usage: "how often to sweep the network for new or moved devices (0 = only at startup, on request and when a device is lost)",
+				Value: 24 * time.Hour,
+			},
 			&cli.BoolFlag{
 				Name:    "debug",
 				Aliases: []string{"v"},
@@ -246,6 +255,16 @@ func main() {
 			return nil
 		},
 		Action: func(args *cli.Context) error {
+			// Check the scan flags before anything starts.
+			scanRanges, err := ParseScanCIDRs(args.StringSlice("scan-cidr"))
+			if err != nil {
+				return err
+			}
+			scanInterval := args.Duration("scan-interval")
+			if scanInterval < 0 {
+				return fmt.Errorf("--scan-interval must not be negative")
+			}
+
 			// Create the store.
 			store := stores.NewFSStore(args.String("store"))
 
@@ -270,22 +289,38 @@ func main() {
 				},
 			})
 
-			// Set up devices.
-			var devices []*TasmotaDevice
+			wg := &sync.WaitGroup{}
+			defer wg.Wait()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			// Discovery owns the device set. Sweeps and the poll loop run
+			// concurrently, so the set is only touched through it.
+			disc := NewDiscovery(DiscoveryConfig{
+				Endpoints: endpoints,
+				Save:      func(m map[string]string) error { return stores.SetJson(store, "endpoints", m) },
+				NewDevice: func(mac, ip string) (*TasmotaDevice, error) { return NewTasmotaDevice(client, mac, ip) },
+				Extra:     scanRanges,
+			})
+
+			// Set up known devices.
 			for mac, ip := range endpoints {
 				dev, err := NewTasmotaDevice(client, mac, ip)
 				if err != nil {
 					return err
 				}
-				dev.PollStatus(context.Background())
-				devices = append(devices, dev)
+				ok := dev.PollStatus(ctx)
+				disc.AddKnown(mac, dev)
+				disc.recordPoll(mac, ok)
+			}
+
+			// The bridge device starts sweeps on request.
+			bridgeDev := NewBridgeDevice(ctx, disc)
+			if err := client.AddDevice(bridgeDev.Device()); err != nil {
+				return fmt.Errorf("failed to add bridge device: %w", err)
 			}
 
 			// Start the Tasmota goroutine.
-			wg := &sync.WaitGroup{}
-			defer wg.Wait()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -297,17 +332,21 @@ func main() {
 						return
 
 					case <-ticker.C:
-						// Poll devices.
-						for _, dev := range devices {
-							dev.PollStatus(ctx)
-						}
+						disc.PollAll(ctx)
 					}
 				}
 			}()
 
-			// // Run the client.
-			err := client.Run()
-			if err != nil {
+			// Sweep at startup (in the background so startup is not
+			// blocked), then periodically.
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				disc.Run(ctx, scanInterval)
+			}()
+
+			// Run the client.
+			if err := client.Run(); err != nil {
 				return err
 			}
 

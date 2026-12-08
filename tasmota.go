@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jimjibone/log"
@@ -200,10 +201,17 @@ func meterEndpoint(meter, meters, channels int) (string, bool) {
 type TasmotaDevice struct {
 	log       *log.Context
 	mac       string
-	ip        string
 	id        string
 	addDevice func(dev *bridges.Device) error
 	command   func(ctx context.Context, command string) ([]byte, error)
+	// getStatus fetches Status 0 from the IP; replaceable in tests.
+	getStatus func(ctx context.Context, ip string) (*StatusResponse, error)
+
+	// ip is where the device currently is. A discovery sweep may move it
+	// while the poll loop and commands are using it, so it is only read and
+	// written through IP and SetIP.
+	ipMu sync.RWMutex
+	ip   string
 
 	dev    *bridges.Device // nil until built
 	outs   map[int]*services.OnOff
@@ -215,9 +223,27 @@ type TasmotaDevice struct {
 // MAC (lowercase, no separators). It is added to the bridge on the first
 // successful poll.
 func NewTasmotaDevice(client *bridges.Bridge, mac, ip string) (*TasmotaDevice, error) {
-	return newTasmotaDevice(client.AddDevice, mac, ip, func(ctx context.Context, command string) ([]byte, error) {
-		return GetCommand(ctx, ip, command, false)
+	// The command reads the device's current IP on every call, not the one
+	// it was created with, so it keeps working after the device moves.
+	var dev *TasmotaDevice
+	dev, err := newTasmotaDevice(client.AddDevice, mac, ip, func(ctx context.Context, command string) ([]byte, error) {
+		return GetCommand(ctx, dev.IP(), command, false)
 	})
+	return dev, err
+}
+
+// IP is the address the device was last seen at.
+func (dev *TasmotaDevice) IP() string {
+	dev.ipMu.RLock()
+	defer dev.ipMu.RUnlock()
+	return dev.ip
+}
+
+// SetIP records that the device has moved to a new address.
+func (dev *TasmotaDevice) SetIP(ip string) {
+	dev.ipMu.Lock()
+	defer dev.ipMu.Unlock()
+	dev.ip = ip
 }
 
 func newTasmotaDevice(addDevice func(*bridges.Device) error, mac, ip string, command func(context.Context, string) ([]byte, error)) (*TasmotaDevice, error) {
@@ -232,6 +258,7 @@ func newTasmotaDevice(addDevice func(*bridges.Device) error, mac, ip string, com
 		id:        id,
 		addDevice: addDevice,
 		command:   command,
+		getStatus: func(ctx context.Context, ip string) (*StatusResponse, error) { return GetStatus(ctx, ip, false) },
 	}
 	dev.log.Infof("created device at %s", ip)
 	return dev, nil
@@ -321,16 +348,19 @@ func onOffString(on bool) string {
 	return "off"
 }
 
-func (dev *TasmotaDevice) PollStatus(ctx context.Context) {
-	status, err := GetStatus(ctx, dev.ip, false)
+// PollStatus polls the device and applies the result. It reports whether the
+// device answered.
+func (dev *TasmotaDevice) PollStatus(ctx context.Context) bool {
+	status, err := dev.getStatus(ctx, dev.IP())
 	if err != nil {
 		// Assume offline.
 		if dev.dev != nil && dev.dev.Online.Online.Set(false) {
 			dev.log.Infof("went offline")
 		}
-		return
+		return false
 	}
 	dev.applyStatus(status)
+	return true
 }
 
 // applyStatus applies a Status 0 response, building the device if needed.

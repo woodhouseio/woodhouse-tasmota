@@ -24,23 +24,80 @@ the device's channels or sensors.
 
 ## Usage
 
-Devices are added explicitly by IP (there's no auto-discovery):
+Run the bridge:
+
+```sh
+woodhouse-tasmota --store <path> --addr <woodhouse-server-addr>
+```
+
+Devices are found automatically (see below) and remembered in the store, so they are polled again
+after a restart.
+
+`add-device` is the fallback for networks the sweep can't reach (other VLANs, ranges larger than
+/22, ...). It adds devices by IP, with the bridge stopped:
 
 ```sh
 woodhouse-tasmota --store <path> add-device <device-ip-1> [<device-ip-2> ...]
 ```
 
-Then run the bridge:
+## Discovery
 
-```sh
-woodhouse-tasmota --store <path> --addr <woodhouse-server-addr>
-```
+The bridge finds devices by sweeping the network: it sends the `Status 0` HTTP command (1 second
+timeout, 32 hosts at a time) to every host in
+each up, non-loopback IPv4 interface network, and to any `--scan-cidr` range. A host counts as a
+Tasmota device only if it answers with JSON that includes a MAC address; anything else (refused,
+timeout, a web password, other JSON) is skipped silently. An interface network larger than /24 is
+cut down to the /24 around the interface address. The bridge's own addresses and each network's
+network and broadcast addresses are skipped.
+
+Devices are matched by MAC address:
+
+- Unknown MAC: the device is added and saved to the store.
+- Known MAC at a different IP: the device is updated to the new IP ("moved from X to Y") and the
+  store is saved. This follows DHCP changes.
+- Known MAC at the same IP: nothing happens.
+
+A sweep runs:
+
+- once in the background at startup;
+- every `--scan-interval` (default 24h; `0` disables periodic sweeps);
+- on request, from the bridge device (below), ignoring the limit that follows;
+- when a known device has failed polls for 60 seconds and counts as lost. Miss-triggered sweeps
+  start at most one per hour, counting a sweep of any kind: a request inside that window is
+  deferred until the hour has passed, if the device is still lost. After 3 miss-triggered sweeps
+  that did not find a device answering, the bridge logs a warning and stops sweeping for that
+  device; periodic and requested sweeps still find it. The count resets when the device answers a
+  poll again.
+
+Only one sweep runs at a time.
+
+Flags:
+
+- `--scan-cidr` - extra IPv4 range to sweep, e.g. `192.0.2.0/24`. Repeatable. A range larger than
+  /22 or an IPv6 range is an error at startup.
+- `--scan-interval` - time between periodic sweeps (default `24h`, `0` to disable).
+
+## Bridge device
+
+The bridge adds a `BRIDGE` device, `tasmotabridge` ("Tasmota Bridge"), with a `pairing` service
+(no timed window, no code entry):
+
+- `start` starts a sweep in the background and returns at once; it fails with "scan already
+  running" if one is running.
+- `stop` cancels a running sweep.
+- `state` is `busy` while any sweep runs, else `idle`.
+- `last_error` is set if a sweep could not run at all (for example no usable interfaces) and
+  cleared by the next sweep that runs.
+- `recent` lists the devices the sweeps added or found at a new IP, newest first, up to 10 and up
+  to 24 hours old. It is kept in memory only.
+- The `paired` event is emitted for each newly added device (not for one that only moved).
 
 Key flags:
 
 - `--store` (required) — path to local storage for pairing/config state and the known device list
 - `--addr` (required) — Woodhouse server address
 - `--id` — bridge ID (default `tasmota`)
+- `--scan-cidr`, `--scan-interval` - see Discovery
 - `--debug` / `-v` — enable debug logging
 
 ## Taskfile tasks
