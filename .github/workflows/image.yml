@@ -1,0 +1,81 @@
+name: image
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/woodhouseio/woodhouse-tasmota
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Compute tags
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if [ "$REF_TYPE" = tag ]; then
+            version="${REF_NAME#v}"
+          else
+            version=dev
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tags=${IMAGE}:${version},${IMAGE}:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build binaries
+        run: |
+          set -eu
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w -X main.version=${{ steps.meta.outputs.version }}" \
+              -o "dist/linux-$arch/woodhouse-tasmota" .
+          done
+          mkdir -p dist/empty
+
+      - name: Validate client manifest
+        id: manifest
+        run: |
+          set -eu
+          jq -e --arg id "woodhouse-tasmota" '.id == $id' woodhouse-client.json > /dev/null
+          echo "json=$(jq -c . woodhouse-client.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # Keep the index to the two platform images: the catalogue tool
+          # checks for exactly linux/amd64 and linux/arm64.
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            CLIENT_MANIFEST=${{ steps.manifest.outputs.json }}
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}

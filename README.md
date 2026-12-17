@@ -30,6 +30,8 @@ Run the bridge:
 woodhouse-tasmota --store <path> --addr <woodhouse-server-addr>
 ```
 
+`--addr` can be left out when `WOODHOUSE_CORE_ADDR` is set (see "Installing from Woodhouse").
+
 Devices are found automatically (see below) and remembered in the store, so they are polled again
 after a restart.
 
@@ -39,6 +41,42 @@ after a restart.
 ```sh
 woodhouse-tasmota --store <path> add-device <device-ip-1> [<device-ip-2> ...]
 ```
+
+### Installing from Woodhouse
+
+woodhouse-core can install this bridge as a container from its client store,
+and asks for the settings in `woodhouse-client.json` (`config_schema`). The
+container needs host networking, because the bridge sweeps the host's own
+networks. Inside the container the bridge reads its configuration from the
+environment:
+
+| Variable | Meaning |
+|---|---|
+| `WOODHOUSE_CORE_ADDR` | core address, e.g. `unix:///run/woodhouse/core.sock`; used when `--addr` is not given |
+| `WOODHOUSE_CLIENT_ID` | bridge ID; used when `--id` is not given (else `tasmota`) |
+| `WOODHOUSE_PAIR_TOKEN_FILE` | file holding the install token, so the bridge pairs without a manual comparison |
+| `WOODHOUSE_CLIENT_CONFIG` | JSON of the settings entered at install: `devices` (array of device IPv4 addresses), `scan_ranges` (array of IPv4 ranges, `/22` to `/32`), `scan_interval_hours` (integer 0-8760, default 24; 0 disables periodic sweeps) and `debug` (bool) |
+
+A flag set on the command line wins over `WOODHOUSE_CLIENT_CONFIG`, which wins
+over the built-in default. `--device` and `--scan-cidr` replace the matching
+setting rather than adding to it.
+
+The bridge stops cleanly on SIGINT and SIGTERM.
+
+#### Fixing discovery from the store settings
+
+If a device is not found, open the bridge's settings in the client store:
+
+- Device on the same network as the host, but missed (asleep, slow to answer,
+  or the network is larger than /24): add its IP to "Device addresses". It is
+  probed on every scan.
+- Devices on another network or VLAN: add the range to "Extra networks to scan"
+  (for example `192.0.2.0/24`; at most 1024 addresses), and allow the host to
+  reach it.
+- Change "Scan interval (hours)" to scan more or less often, or 0 to scan only
+  at startup, on request and when a device goes missing.
+
+A device found by a scan is remembered in the store.
 
 ## Discovery
 
@@ -75,6 +113,8 @@ Flags:
 
 - `--scan-cidr` - extra IPv4 range to sweep, e.g. `192.0.2.0/24`. Repeatable. A range larger than
   /22 or an IPv6 range is an error at startup.
+- `--device` - IPv4 address of a device to probe on every sweep, added to the sweep as a /32.
+  Repeatable. Unlike `add-device` it needs no stopped bridge and is probed again after a restart.
 - `--scan-interval` - time between periodic sweeps (default `24h`, `0` to disable).
 
 ## Bridge device
@@ -95,14 +135,16 @@ The bridge adds a `BRIDGE` device, `tasmotabridge` ("Tasmota Bridge"), with a `p
 Key flags:
 
 - `--store` (required) — path to local storage for pairing/config state and the known device list
-- `--addr` (required) — Woodhouse server address
-- `--id` — bridge ID (default `tasmota`)
-- `--scan-cidr`, `--scan-interval` - see Discovery
+- `--addr` - Woodhouse server address (default `$WOODHOUSE_CORE_ADDR`; one of the two is required)
+- `--id` - bridge ID (default `$WOODHOUSE_CLIENT_ID`, else `tasmota`)
+- `--device`, `--scan-cidr`, `--scan-interval` - see Discovery
 - `--debug` / `-v` — enable debug logging
 
 ## Taskfile tasks
 
 - `task build` — build the bridge binary into `build-<os>-<arch>/`
+- `task test` - run the tests
+- `task image` - build the container image on `IMAGE_HOST` (from `.env`) with podman, without pushing
 - `task run` — build and run the bridge (extra args after `--` are passed through)
 - `task init-deploy` — create/populate `.env` with the deploy variables (`DEPLOY_HOST`,
   `DEPLOY_USER`, `DEPLOY_DIR`, `DEPLOY_GOOS`, `DEPLOY_GOARCH`)

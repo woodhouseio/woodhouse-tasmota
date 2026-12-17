@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jimjibone/log"
@@ -157,41 +161,156 @@ func GetStatus(ctx context.Context, endpoint string, debug bool) (*StatusRespons
 	return status, nil
 }
 
+// version is set at build time: -ldflags "-X main.version=1.2.3".
+var version = "dev"
+
+const (
+	// defaultClientID is the bridge ID used when neither --id nor
+	// WOODHOUSE_CLIENT_ID is set. Existing installs use it: do not change it.
+	defaultClientID = "tasmota"
+
+	defaultScanIntervalHours = 24
+	maxScanIntervalHours     = 8760 // one year
+)
+
+// Settings are the user-configurable options, matching config_schema in
+// woodhouse-client.json. An installed bridge gets them as JSON in
+// WOODHOUSE_CLIENT_CONFIG; a command-line flag that is set wins over it.
+type Settings struct {
+	// Devices are addresses probed on every sweep, as /32 ranges.
+	Devices []string `json:"devices"`
+	// ScanRanges are extra IPv4 ranges to sweep (/22 or smaller).
+	ScanRanges []string `json:"scan_ranges"`
+	// ScanIntervalHours is the time between periodic sweeps; 0 disables them.
+	ScanIntervalHours int  `json:"scan_interval_hours"`
+	Debug             bool `json:"debug"`
+
+	// ScanInterval is the effective sweep interval: ScanIntervalHours, or
+	// --scan-interval when that is set. It is not a setting.
+	ScanInterval time.Duration `json:"-"`
+}
+
+// settings resolves the settings: built-in defaults, then
+// WOODHOUSE_CLIENT_CONFIG, then flags that were set explicitly.
+func settings(c *cli.Context) (Settings, error) {
+	// Decoding into a pre-filled struct keeps the default for an absent key
+	// and takes an explicit 0.
+	s := Settings{ScanIntervalHours: defaultScanIntervalHours}
+	if _, err := clients.DecodeEnvConfig(&s); err != nil {
+		return Settings{}, err
+	}
+	if c.IsSet("device") {
+		s.Devices = c.StringSlice("device")
+	}
+	if c.IsSet("scan-cidr") {
+		s.ScanRanges = c.StringSlice("scan-cidr")
+	}
+	s.ScanInterval = time.Duration(s.ScanIntervalHours) * time.Hour
+	if c.IsSet("scan-interval") {
+		s.ScanInterval = c.Duration("scan-interval")
+		if s.ScanInterval < 0 {
+			return Settings{}, errors.New("--scan-interval must not be negative")
+		}
+	} else if s.ScanIntervalHours < 0 || s.ScanIntervalHours > maxScanIntervalHours {
+		return Settings{}, fmt.Errorf("scan_interval_hours %d must be between 0 and %d", s.ScanIntervalHours, maxScanIntervalHours)
+	}
+	if c.IsSet("debug") {
+		s.Debug = c.Bool("debug")
+	}
+	if _, err := s.sweepRanges(); err != nil {
+		return Settings{}, err
+	}
+	return s, nil
+}
+
+// sweepRanges returns the extra ranges for discovery: the scan ranges, then
+// each device address as a /32.
+func (s Settings) sweepRanges() ([]netip.Prefix, error) {
+	ranges, err := ParseScanCIDRs(s.ScanRanges)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range s.Devices {
+		addr, err := netip.ParseAddr(d)
+		if err != nil || !addr.Is4() {
+			return nil, fmt.Errorf("device %q is not an IPv4 address", d)
+		}
+		ranges = append(ranges, netip.PrefixFrom(addr, 32))
+	}
+	return ranges, nil
+}
+
+// clientConfig builds the client config from flags, then the installer's
+// environment variables. Store is left for the caller.
+func clientConfig(c *cli.Context) (clients.ClientConfig, error) {
+	cfg := clients.ClientConfig{
+		ServerAddr:        c.String("addr"),
+		ClientID:          c.String("id"),
+		ClientName:        "Tasmota Bridge",
+		ClientDescription: "Bridge for Tasmota devices",
+		ClientVersion:     version,
+	}
+	clients.FromEnv(&cfg)
+	if cfg.ServerAddr == "" {
+		return cfg, errors.New("--addr or WOODHOUSE_CORE_ADDR is required")
+	}
+	if cfg.ClientID == "" {
+		cfg.ClientID = defaultClientID
+	}
+	return cfg, nil
+}
+
+// setLogLevel sets the log level from the debug setting.
+func setLogLevel(debug bool) {
+	if debug {
+		log.SetOptions(log.WithMinLevel(log.DebugLevel))
+	} else {
+		log.SetOptions(log.WithMinLevel(log.InfoLevel))
+	}
+}
+
+// flags returns the command-line flags. Defaults are applied in settings and
+// clientConfig so that they cannot override the environment.
+func flags() []cli.Flag {
+	return []cli.Flag{
+		&cli.PathFlag{
+			Name:     "store",
+			Usage:    "path to config storage location",
+			Required: true,
+		},
+		&cli.StringFlag{
+			Name:  "addr",
+			Usage: "woodhouse-core server address (host:port or unix:///path); default $WOODHOUSE_CORE_ADDR",
+		},
+		&cli.StringFlag{
+			Name:  "id",
+			Usage: "ID used by this bridge; default $WOODHOUSE_CLIENT_ID, else \"tasmota\"",
+		},
+		&cli.StringSliceFlag{
+			Name:  "device",
+			Usage: "device IPv4 address to probe on every sweep (repeatable)",
+		},
+		&cli.StringSliceFlag{
+			Name:  "scan-cidr",
+			Usage: "extra IPv4 range to sweep for devices, e.g. 192.0.2.0/24 (repeatable; /22 or smaller)",
+		},
+		&cli.DurationFlag{
+			Name:  "scan-interval",
+			Usage: "how often to sweep the network for new or moved devices (default 24h; 0 = only at startup, on request and when a device is lost)",
+		},
+		&cli.BoolFlag{
+			Name:    "debug",
+			Aliases: []string{"v"},
+			Usage:   "enable debug logging",
+		},
+	}
+}
+
 func main() {
 	app := &cli.App{
 		Name:  "woodhouse-tasmota",
 		Usage: "Woodhouse client for Tasmota devices.",
-		Flags: []cli.Flag{
-			&cli.PathFlag{
-				Name:     "store",
-				Usage:    "path to config storage location",
-				Required: true,
-			},
-			&cli.StringFlag{
-				Name:     "addr",
-				Usage:    "woodhouse-core server address",
-				Required: true,
-			},
-			&cli.StringFlag{
-				Name:  "id",
-				Usage: "ID used by this bridge",
-				Value: "tasmota",
-			},
-			&cli.StringSliceFlag{
-				Name:  "scan-cidr",
-				Usage: "extra IPv4 range to sweep for devices, e.g. 192.0.2.0/24 (repeatable; /22 or smaller)",
-			},
-			&cli.DurationFlag{
-				Name:  "scan-interval",
-				Usage: "how often to sweep the network for new or moved devices (0 = only at startup, on request and when a device is lost)",
-				Value: 24 * time.Hour,
-			},
-			&cli.BoolFlag{
-				Name:    "debug",
-				Aliases: []string{"v"},
-				Usage:   "enable debug logging",
-			},
-		},
+		Flags: flags(),
 		Commands: []*cli.Command{
 			{
 				Name:      "add-device",
@@ -246,23 +365,25 @@ func main() {
 			},
 		},
 		Before: func(args *cli.Context) error {
-			// Setup logging.
-			if args.Bool("debug") {
-				log.SetOptions(log.WithMinLevel(log.DebugLevel))
-			} else {
-				log.SetOptions(log.WithMinLevel(log.InfoLevel))
-			}
+			// Setup logging from the flag; the action sets it again once
+			// the settings are resolved.
+			setLogLevel(args.Bool("debug"))
 			return nil
 		},
 		Action: func(args *cli.Context) error {
-			// Check the scan flags before anything starts.
-			scanRanges, err := ParseScanCIDRs(args.StringSlice("scan-cidr"))
+			// Check the settings before anything starts.
+			set, err := settings(args)
 			if err != nil {
 				return err
 			}
-			scanInterval := args.Duration("scan-interval")
-			if scanInterval < 0 {
-				return fmt.Errorf("--scan-interval must not be negative")
+			cfg, err := clientConfig(args)
+			if err != nil {
+				return err
+			}
+			setLogLevel(set.Debug)
+			scanRanges, err := set.sweepRanges()
+			if err != nil {
+				return err
 			}
 
 			// Create the store.
@@ -278,21 +399,16 @@ func main() {
 			}
 
 			// Create the client.
-			client := bridges.NewBridge(bridges.BridgeConfig{
-				ClientConfig: clients.ClientConfig{
-					Store:             store,
-					ServerAddr:        args.String("addr"),
-					ClientID:          args.String("id"),
-					ClientName:        "Tasmota Bridge",
-					ClientDescription: "Bridge for Tasmota devices",
-					ClientVersion:     "0.1.0",
-				},
-			})
+			cfg.Store = store
+			client := bridges.NewBridge(bridges.BridgeConfig{ClientConfig: cfg})
 
+			// SIGINT and SIGTERM cancel ctx, which stops the polls, the
+			// sweeps and the client. As PID 1 in a container an unhandled
+			// SIGTERM would be ignored.
 			wg := &sync.WaitGroup{}
 			defer wg.Wait()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
 
 			// Discovery owns the device set. Sweeps and the poll loop run
 			// concurrently, so the set is only touched through it.
@@ -305,6 +421,10 @@ func main() {
 
 			// Set up known devices.
 			for mac, ip := range endpoints {
+				// Each offline device takes a second to poll.
+				if ctx.Err() != nil {
+					return nil
+				}
 				dev, err := NewTasmotaDevice(client, mac, ip)
 				if err != nil {
 					return err
@@ -342,8 +462,15 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				disc.Run(ctx, scanInterval)
+				disc.Run(ctx, set.ScanInterval)
 			}()
+
+			go func() {
+				<-ctx.Done()
+				client.Stop()
+			}()
+
+			log.Infof("woodhouse-tasmota %s starting", version)
 
 			// Run the client.
 			if err := client.Run(); err != nil {

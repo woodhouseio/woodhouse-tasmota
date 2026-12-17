@@ -287,6 +287,9 @@ func (d *Discovery) changed() {
 // requests a miss-triggered sweep if one is due.
 func (d *Discovery) PollAll(ctx context.Context) {
 	for _, dev := range d.Devices() {
+		if ctx.Err() != nil {
+			return
+		}
 		d.recordPoll(dev.mac, dev.PollStatus(ctx))
 	}
 	d.CheckLost(ctx)

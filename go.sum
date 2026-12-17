@@ -18,10 +18,10 @@ github.com/jimjibone/log v0.0.0-20260606072821-03b097ef99de h1:lacdWnURSFNru9mw4
 github.com/jimjibone/log v0.0.0-20260606072821-03b097ef99de/go.mod h1:cAZ4Fho7ewjG2YJswKbNnB5/kgT4b6xvYB+DosJhUeM=
 github.com/jimjibone/queue v0.0.0-20251004200840-d3855e27766b h1:lrRl76MlYrsW4n+J3HOKxXcEp8IWS4qDwlwydzZxL3Q=
 github.com/jimjibone/queue v0.0.0-20251004200840-d3855e27766b/go.mod h1:x9lSdmhC96e5FY2HvbEnFl+4IKhNje2gAIP//7wYcZM=
-github.com/jimjibone/wh v0.0.0-20261110223835-25c51513e6e1 h1:ogt2J0NeLUm9QyMldx7I9mLDtLgQkFPExZgZ/Muiv4w=
-github.com/jimjibone/wh v0.0.0-20261110223835-25c51513e6e1/go.mod h1:JG7NkT0BXcd7u6vML9V5GvktemrEhhqdXKvUiUGUWWU=
-github.com/jimjibone/woodhouse-api v0.0.0-20261109215701-b6cc3fafc2bf h1:i60yU5Jg/RUVclubMKppISR4fOTZHKjVmb85TqosgOk=
-github.com/jimjibone/woodhouse-api v0.0.0-20261109215701-b6cc3fafc2bf/go.mod h1:9RB6mPgL57DtQ4ZDrThlkZWU48GuVGcHxDErKJMpBQ8=
+github.com/jimjibone/wh v0.0.0-20261213075220-26210c71b4b2 h1:/Vbn+iROBPEmFo9/E5aD+Ho7VTGgTWsPHSdur1sR0zU=
+github.com/jimjibone/wh v0.0.0-20261213075220-26210c71b4b2/go.mod h1:mde1LRqLLuTl2tC0k7f1wIGasgqU5NYVGILoiM3osCE=
+github.com/jimjibone/woodhouse-api v0.0.0-20261213075139-5a530f74a629 h1:Hnk55OkrbAboujXfymsLAE+X6OjhijX6+9IgPwHVBWA=
+github.com/jimjibone/woodhouse-api v0.0.0-20261213075139-5a530f74a629/go.mod h1:9RB6mPgL57DtQ4ZDrThlkZWU48GuVGcHxDErKJMpBQ8=
 github.com/mattn/go-colorable v0.1.14 h1:9A9LHSqF/7dyVVX6g0U9cwm9pG3kP9gSzcuIPHPsaIE=
 github.com/mattn/go-colorable v0.1.14/go.mod h1:6LmQG8QLFO4G5z1gPvYEzlUgJ2wF+stgPZH1UqBm1s8=
 github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=

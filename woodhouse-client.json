@@ -1,0 +1,64 @@
+{
+  "id": "woodhouse-tasmota",
+  "name": "Tasmota",
+  "kind": "bridge",
+  "description": "Bridge Tasmota devices into Woodhouse: finds them by scanning the local network and shows each relay channel as a switch, with power metering where the device has it.",
+  "core_api": ">=2.0 <3",
+  "permissions": {
+    "network": "host",
+    "devices": [],
+    "ports": []
+  },
+  "config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "devices": {
+        "title": "Device addresses",
+        "description": "Optional. IPv4 addresses of Tasmota devices to check on every scan. Add a device here if scanning does not find it, for example because it is on another network.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "title": "Device IPv4 address",
+          "format": "ipv4",
+          "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
+        },
+        "uniqueItems": true,
+        "default": []
+      },
+      "scan_ranges": {
+        "title": "Extra networks to scan",
+        "description": "Optional. IPv4 ranges to scan in addition to the networks this host is connected to, for example 192.0.2.0/24. Use this when devices are on another network. Each range can hold at most 1024 addresses (/22 or smaller).",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "title": "IPv4 range",
+          "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(2[2-9]|3[0-2])$"
+        },
+        "uniqueItems": true,
+        "default": []
+      },
+      "scan_interval_hours": {
+        "title": "Scan interval (hours)",
+        "description": "How often to scan the network again for new devices and devices that changed address. Set to 0 to scan only at startup, on request and when a device goes missing.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 8760,
+        "default": 24
+      },
+      "debug": {
+        "title": "Debug logging",
+        "description": "Log extra detail, including every device request and response, for troubleshooting.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "companions": [],
+  "discover": {
+    "usb": [],
+    "mdns": [],
+    "ssdp": []
+  }
+}

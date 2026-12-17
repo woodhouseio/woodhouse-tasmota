@@ -1,11 +1,11 @@
-module github.com/jimjibone/woodhouse-tasmota
+module github.com/woodhouseio/woodhouse-tasmota
 
 go 1.26.3
 
 require (
 	github.com/jimjibone/log v0.0.0-20260606072821-03b097ef99de
-	github.com/jimjibone/wh v0.0.0-20261110223835-25c51513e6e1
-	github.com/jimjibone/woodhouse-api v0.0.0-20261109215701-b6cc3fafc2bf
+	github.com/jimjibone/wh v0.0.0-20261213075220-26210c71b4b2
+	github.com/jimjibone/woodhouse-api v0.0.0-20261213075139-5a530f74a629
 	github.com/urfave/cli/v2 v2.27.7
 )
 

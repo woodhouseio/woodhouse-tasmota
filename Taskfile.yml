@@ -7,6 +7,9 @@ vars:
   GOARCH:
     sh: go env GOARCH
   BUILD_DIR: "build-{{.GOOS}}-{{.GOARCH}}"
+  # Reported to core as the client version (main.version).
+  VERSION:
+    sh: v=$(git describe --tags --always --dirty 2>/dev/null || echo dev); echo "${v#v}"
 
 dotenv:
   - '.env'
@@ -30,6 +33,39 @@ tasks:
       - build
     cmds:
       - cd ./{{.BUILD_DIR}} && ./{{.BRIDGE_NAME}} {{.CLI_ARGS}}
+
+  test:
+    desc: Run the tests
+    cmds:
+      - go test -race ./...
+
+  image:
+    desc: Build the container image on IMAGE_HOST (from .env) with rootless podman (no push)
+    preconditions:
+      - sh: test -n "$IMAGE_HOST"
+        msg: "Set IMAGE_HOST in .env to the Linux build host (ssh name)"
+    vars:
+      REMOTE_DIR: 'client-images/woodhouse-tasmota'
+      REVISION:
+        sh: git rev-parse HEAD 2>/dev/null || echo unknown
+    cmds:
+      - ssh "$IMAGE_HOST" 'mkdir -p {{.REMOTE_DIR}}'
+      - rsync -a --delete --exclude .git --exclude .env --exclude dist --exclude 'build-*' ./ "$IMAGE_HOST:{{.REMOTE_DIR}}/"
+      - |
+        ssh "$IMAGE_HOST" 'set -e
+          cd {{.REMOTE_DIR}}
+          mkdir -p dist/empty
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=dev" -o dist/linux-$arch/woodhouse-tasmota .
+          done
+          # FROM scratch pulls nothing, so an accept-all policy only satisfies podman.
+          echo "{\"default\":[{\"type\":\"insecureAcceptAnything\"}]}" > dist/policy.json
+          nix shell nixpkgs#podman -c podman manifest rm ghcr.io/woodhouseio/woodhouse-tasmota:dev >/dev/null 2>&1 || true
+          nix shell nixpkgs#podman -c podman build --signature-policy dist/policy.json \
+            --platform {{.IMAGE_PLATFORMS | default "linux/amd64,linux/arm64"}} \
+            --manifest ghcr.io/woodhouseio/woodhouse-tasmota:dev \
+            --build-arg "CLIENT_MANIFEST=$(jq -c . woodhouse-client.json)" \
+            --build-arg VERSION=dev --build-arg REVISION={{.REVISION}} .'
 
   init-deploy:
     desc: Initialises the .env file used for deployment
@@ -57,7 +93,7 @@ tasks:
     requires:
       vars: [COMPONENT]
     cmds:
-      - go build -o {{.BUILD_DIR}}/{{.COMPONENT}}{{exeExt}} .
+      - go build -ldflags "-X main.version={{.VERSION}}" -o {{.BUILD_DIR}}/{{.COMPONENT}}{{exeExt}} .
 
   build-and-deploy-component:
     env:
@@ -73,6 +109,6 @@ tasks:
       - test "$DEPLOY_DIR"
       - test "$DEPLOY_GOOS"
       - test "$DEPLOY_GOARCH"
-      - go build -o {{.BUILD_DIR}}/{{.COMPONENT}}{{exeExt}} .
+      - go build -ldflags "-X main.version={{.VERSION}}" -o {{.BUILD_DIR}}/{{.COMPONENT}}{{exeExt}} .
       - rsync {{.BUILD_DIR}}/{{.COMPONENT}}{{exeExt}} $DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_DIR/{{.BUILD_DIR}}/
       - ssh $DEPLOY_USER@$DEPLOY_HOST systemctl --user restart {{.COMPONENT}}.service
